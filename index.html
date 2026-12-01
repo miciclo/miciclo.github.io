@@ -94,6 +94,11 @@
   .tip .g { color: var(--text-3); }
   .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
 
+  .doce-det { margin-top: 8px; padding: 10px 12px; border-radius: 10px; background: var(--bg); font-size: 13px; line-height: 1.45; font-variant-numeric: tabular-nums; }
+  .doce-det .t { color: var(--text-2); }
+  .doce-det .big1 { font-size: 17px; font-weight: 600; }
+  .doce-det .g { color: var(--text-3); }
+
   /* Listas */
   .list { list-style: none; margin: 0; padding: 0; }
   .list li { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); font-size: 15px; }
@@ -377,6 +382,14 @@
       <p class="note">Saldo en cuenta por día. La línea real parte de tu saldo y le resta los gastos previstos de los días siguientes.</p>
       <div class="legend"><span><i class="dash" style="background:var(--s1)"></i>Teórico</span><span id="leg-real" hidden><i style="background:var(--s2)"></i>Real proyectado</span></div>
       <div class="chart" id="chart"></div>
+    </div>
+
+    <div class="card">
+      <h2>Cómo acaban los próximos 12 ciclos</h2>
+      <p class="note">Saldo teórico el último día de cada ciclo, empezando por el actual. Cada barra lleva el mes en que acaba. En rojo, los ciclos que acaban en negativo. Toca una barra para ver el detalle.</p>
+      <div class="chart" id="doce" style="min-height:220px"></div>
+      <div class="doce-det" id="doce-det" hidden></div>
+      <p class="muted" id="doce-nota" style="margin:8px 0 0"></p>
     </div>
 
     <div class="card">
@@ -903,6 +916,7 @@
     $('t-pend-n').textContent = st.pendientes.length + (st.pendientes.length === 1 ? ' cobro pendiente' : ' cobros pendientes');
     $('leg-real').hidden = !st.real;
     pintarLinea($('chart'), st);
+    pintarDoce($('doce'));
     const ul = $('lista-ciclo');
     ul.replaceChildren();
     if (!st.c.movs.length) ul.append(el('li', 'empty', 'Todavía no hay cobros en este ciclo.'));
@@ -1014,6 +1028,83 @@
     hit.addEventListener('pointermove', mover);
     hit.addEventListener('pointerdown', mover);
     hit.addEventListener('pointerleave', salir);
+  };
+
+  // Gráfica: cómo acaban los próximos 12 ciclos (saldo teórico del último día)
+  const pintarDoce = (box) => {
+    box.replaceChildren();
+    const i0 = cicloDe(hoyISO());
+    if (i0 < 0) return;
+    const lista = cache.ciclos.slice(i0, i0 + 12).map((c) => {
+      const gastos = c.movs.filter((m) => m.tipo === 'Gasto');
+      return {
+        c, fin: c.dias[c.dias.length - 1].teo,
+        ing: r2(c.movs.filter((m) => m.tipo === 'Ingreso').reduce((s, m) => s + m.importe, 0)),
+        gas: r2(gastos.reduce((s, m) => s + m.importe, 0)),
+        top: Object.entries(gastos.reduce((o, m) => { o[m.concepto] = r2((o[m.concepto] || 0) + m.importe); return o; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 3),
+        mes: MESES[Number(c.fin.slice(5, 7)) - 1].toLowerCase(),
+      };
+    });
+    const malos = lista.filter((d) => d.fin < 0);
+    const nota = $('doce-nota');
+    if (!state.gastos.length) nota.textContent = '';
+    else if (!malos.length) nota.textContent = 'Según el plan, los 12 ciclos acaban en positivo.';
+    else nota.textContent = (malos.length === 1 ? '1 ciclo acaba' : malos.length + ' ciclos acaban') + ' en negativo: ' + malos.map((d) => d.mes).join(', ') + '. El peor, ' + (() => { const p = malos.reduce((a, b) => (b.fin < a.fin ? b : a)); return p.mes + ' (' + neto(p.fin) + ')'; })() + '.';
+    const W = Math.max(280, box.clientWidth), H = 220, mt = 12, mr = 4, mb = 24;
+    const ticks = niceTicks(Math.min(0, ...lista.map((d) => d.fin)), Math.max(0, ...lista.map((d) => d.fin)), 4);
+    const y0 = ticks[0], y1 = ticks[ticks.length - 1];
+    const svg = svgEl('svg', { width: '100%', height: H, viewBox: `0 0 ${W} ${H}` });
+    box.append(svg);
+    const probe = svgEl('text', { 'font-size': 11 });
+    svg.append(probe);
+    let ml = 0;
+    for (const t of ticks) { probe.textContent = eur0.format(t); ml = Math.max(ml, probe.getComputedTextLength()); }
+    probe.remove();
+    ml = Math.ceil(ml) + 10;
+    const y = (v) => mt + (1 - (v - y0) / (y1 - y0 || 1)) * (H - mt - mb);
+    for (const t of ticks) {
+      if (t === 0) continue;
+      svg.append(svgEl('line', { x1: ml, x2: W - mr, y1: y(t), y2: y(t), stroke: 'var(--grid)', 'stroke-width': 1 }));
+    }
+    for (const t of ticks) {
+      const tx = svgEl('text', { x: ml - 6, y: y(t), dy: '0.32em', 'text-anchor': 'end', 'font-size': 11, fill: 'var(--text-3)' });
+      tx.textContent = eur0.format(t);
+      svg.append(tx);
+    }
+    const n = lista.length, slot = (W - ml - mr) / n, bw = Math.max(6, Math.min(56, slot * 0.7));
+    const det = $('doce-det');
+    det.hidden = true;
+    const barras = [];
+    lista.forEach((d, i) => {
+      const cx = ml + slot * (i + 0.5);
+      const top = y(Math.max(0, d.fin)), bot = y(Math.min(0, d.fin));
+      const h = Math.max(2, bot - top);
+      const bar = svgEl('rect', { x: cx - bw / 2, y: d.fin < 0 ? y(0) : y(0) - h, width: bw, height: h, rx: Math.min(4, bw / 4), fill: d.fin < 0 ? 'var(--bad)' : 'var(--brand)' });
+      if (i === 0) bar.setAttribute('stroke', 'var(--text)'), bar.setAttribute('stroke-width', '1.5');
+      barras.push(bar);
+      const lab = svgEl('text', { x: cx, y: H - 7, 'text-anchor': 'middle', 'font-size': 11, fill: i === 0 ? 'var(--text)' : 'var(--text-3)', 'font-weight': i === 0 ? 700 : 400 });
+      lab.textContent = d.mes;
+      svg.append(bar, lab);
+    });
+    svg.append(svgEl('line', { x1: ml, x2: W - mr, y1: y(0), y2: y(0), stroke: 'var(--text-3)', 'stroke-width': 1 }));
+    const hit = svgEl('rect', { x: ml, y: 0, width: W - ml - mr, height: H, fill: 'transparent' });
+    svg.append(hit);
+    const mover = (ev) => {
+      const r = svg.getBoundingClientRect();
+      const px = ((ev.clientX - r.left) / r.width) * W;
+      const i = Math.max(0, Math.min(n - 1, Math.floor((px - ml) / slot)));
+      const d = lista[i];
+      barras.forEach((b, j) => (j === i ? b.setAttribute('opacity', '0.75') : b.removeAttribute('opacity')));
+      det.replaceChildren();
+      const fila = (txt, cls) => det.append(el('div', cls || '', txt));
+      fila((i === 0 ? 'Ciclo actual: ' : 'Ciclo ') + fCorta(d.c.ini) + ' – ' + fCorta(d.c.fin), 't');
+      fila('Acaba en ' + neto(d.fin), 'big1 ' + (d.fin < 0 ? 'neg' : ''));
+      fila('Entra ' + eur.format(d.ing) + ' · Sale ' + eur.format(d.gas), 'g');
+      if (d.top.length) fila('Lo que más pesa: ' + d.top.map(([k, v]) => k + ' ' + eur.format(v)).join(', '), 'g');
+      det.hidden = false;
+    };
+    hit.addEventListener('pointermove', mover);
+    hit.addEventListener('pointerdown', mover);
   };
 
   // ---------- Vista: Gastos ----------
