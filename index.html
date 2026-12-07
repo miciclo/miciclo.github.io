@@ -110,6 +110,11 @@
   .list li.past { opacity: .45; }
   .list li.past .name { text-decoration: line-through; }
   .list li.today .name { font-weight: 700; }
+  .list .chk { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--text-3); background: transparent; color: #fff; font-size: 15px; font-weight: 700; line-height: 1; padding: 0; cursor: pointer; display: grid; place-items: center; }
+  .list .chk.on { background: var(--ok); border-color: var(--ok); }
+  .list .chk.auto { background: var(--text-3); border-color: var(--text-3); }
+  .list li.tocable { cursor: pointer; }
+  .list .prev { display: block; font-size: 11px; font-weight: 400; color: var(--text-3); text-align: right; text-decoration: line-through; }
   .list .in { color: var(--ok); }
   .table-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -285,6 +290,22 @@
   </div>
 </div>
 
+<div class="modal" id="tachar-modal" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="h-titulo">
+    <h2 id="h-titulo">—</h2>
+    <p class="note" id="h-nota">—</p>
+    <div class="field"><label for="h-importe">¿Cuánto ha costado de verdad? (si no lo sabes, déjalo así)</label>
+      <input id="h-importe" class="saldo-input" type="text" inputmode="decimal" autocomplete="off"></div>
+    <p class="err" id="h-err"></p>
+    <div class="actions">
+      <button class="btn danger" id="h-quitar" type="button" hidden>Quitar tachado</button>
+      <span style="flex:1"></span>
+      <button class="btn" id="h-cancelar" type="button">Cancelar</button>
+      <button class="btn primary" id="h-guardar" type="button">Tachar</button>
+    </div>
+  </div>
+</div>
+
 <!-- Bienvenida para quien empieza -->
 <div class="bienv" id="bienv" hidden>
   <div class="box" role="dialog" aria-modal="true" aria-labelledby="b-titulo">
@@ -394,7 +415,7 @@
 
     <div class="card">
       <h2>Cobros del ciclo</h2>
-      <p class="note">Los ya pasados aparecen tachados.</p>
+      <p class="note">Toca el círculo cuando pagues un gasto y se descuenta al momento (también si lo pagas antes de su día). A las 22:00 se tachan solos los del día. Toca el nombre para apuntar lo que costó de verdad.</p>
       <ul class="list" id="lista-ciclo"></ul>
     </div>
   </section>
@@ -645,10 +666,10 @@
       $('m-texto').textContent = 'Este móvil tiene ' + v.gastos.length + (v.gastos.length === 1 ? ' gasto o ingreso' : ' gastos e ingresos') + ' apuntados de antes. ¿Quieres subirlos a tu cuenta para no perderlos?';
       $('migrar').hidden = false;
       $('m-si').onclick = async () => { $('migrar').hidden = true; state = v; guardar(); render(); await subir(); lsSet(KEY_MIGRADO, true); };
-      $('m-no').onclick = async () => { $('migrar').hidden = true; state = { gastos: [], saldo: null }; guardar(); render(); quizaBienvenida(); await subir(); lsSet(KEY_MIGRADO, true); };
+      $('m-no').onclick = async () => { $('migrar').hidden = true; state = { gastos: [], saldo: null, hechos: {} }; guardar(); render(); quizaBienvenida(); await subir(); lsSet(KEY_MIGRADO, true); };
       return;
     }
-    state = { gastos: [], saldo: null };
+    state = { gastos: [], saldo: null, hechos: {} };
     guardar();
     render();
     quizaBienvenida();
@@ -662,8 +683,27 @@
         importe: Number(r.importe) || 0, frecuencia: r.frecuencia || 'Mensual', meses: r.meses || 'Todos',
         dia: String(r.dia ?? '1'), notas: r.notas || '',
       })),
-      saldo: s && s.saldo && isFinite(Number(s.saldo.valor)) && /^\d{4}-\d{2}-\d{2}$/.test(s.saldo.fecha || '') ? { valor: Number(s.saldo.valor), fecha: s.saldo.fecha } : null,
+      saldo: s && s.saldo && isFinite(Number(s.saldo.valor)) && /^\d{4}-\d{2}-\d{2}$/.test(s.saldo.fecha || '')
+        ? Object.assign({ valor: Number(s.saldo.valor), fecha: s.saldo.fecha }, Array.isArray(s.saldo.ya) ? { ya: s.saldo.ya.filter((k) => typeof k === 'string').slice(0, 200) } : {})
+        : null,
+      hechos: normalizarHechos(s && s.hechos),
     };
+  };
+  // Gastos tachados a mano. Clave: «id del gasto|fecha prevista». el = día en que lo tachaste; importe = lo que costó (o null).
+  const normalizarHechos = (h) => {
+    const out = {};
+    if (!h || typeof h !== 'object' || Array.isArray(h)) return out;
+    for (const k of Object.keys(h)) {
+      const v = h[k];
+      if (!/^[^|]+\|\d{4}-\d{2}-\d{2}$/.test(k) || !v || !/^\d{4}-\d{2}-\d{2}$/.test(v.el || '')) continue;
+      const imp = v.importe === null || v.importe === undefined || v.importe === '' ? null : Number(v.importe);
+      out[k] = { el: v.el, importe: imp !== null && isFinite(imp) && imp >= 0 ? Math.round(imp * 100) / 100 : null };
+    }
+    return out;
+  };
+  const limpiarHechos = () => {
+    const ids = new Set(state.gastos.map((g) => g.id));
+    for (const k of Object.keys(state.hechos)) if (!ids.has(k.split('|')[0])) delete state.hechos[k];
   };
   let state = normalizar({ gastos: [] });
   let calOffset = 0;
@@ -720,8 +760,22 @@
         for (const f of fechas) {
           const mes = MESES[Number(f.slice(5, 7)) - 1];
           const aplica = lista[0] === 'Todos' || (r.frecuencia === 'Anual' ? lista[0] === mes : lista.includes(mes));
-          if (aplica) movs.push({ ciclo, fecha: f, concepto: r.concepto, tipo: r.tipo, importe: r.importe, id: r.id });
+          if (aplica) movs.push({ ciclo, fecha: f, prevista: f, concepto: r.concepto, tipo: r.tipo, importe: r.importe, id: r.id });
         }
+      }
+    }
+    // Gastos tachados a mano: cuentan desde el día en que los tachaste (si fue antes de su fecha, se adelantan)
+    const rangos = [];
+    for (let m = -1; m <= 23; m++) rangos.push([iso(anio, m, cobro), iso(anio, m + 1, cobro)]);
+    for (const x of movs) {
+      const h = x.tipo === 'Gasto' ? state.hechos[x.id + '|' + x.prevista] : null;
+      if (!h) continue;
+      x.hecho = true;
+      x.real = h.importe;
+      if (h.el < x.fecha) {
+        x.fecha = h.el < rangos[0][0] ? rangos[0][0] : h.el;
+        const rg = rangos.find(([a, b]) => x.fecha >= a && x.fecha < b);
+        if (rg) x.ciclo = rg[0];
       }
     }
     movs.sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : 0));
@@ -745,6 +799,12 @@
     return cache;
   };
   const cicloDe = (fecha) => cache.ciclos.findIndex((c) => fecha >= c.ini && fecha <= c.fin);
+  // ¿Este cobro ya cuenta como hecho? Los gastos del día cuentan desde las 22:00, o antes si los tachas.
+  const HORA_CIERRE = 22;
+  const yaEsDeNoche = () => new Date().getHours() >= HORA_CIERRE;
+  const contado = (m, hoy) => m.tipo !== 'Gasto' || !!m.hecho || m.fecha < hoy || (m.fecha === hoy && yaEsDeNoche());
+  const claveMov = (m) => m.id + '|' + m.prevista;
+  const costeReal = (m) => (m.real !== null && m.real !== undefined ? m.real : m.importe);
 
   // ---------- Vista: Ciclo ----------
   const estadoCiclo = () => {
@@ -754,10 +814,15 @@
     const c = cache.ciclos[idx];
     let ref = null;
     if (state.saldo && state.saldo.fecha >= c.ini && state.saldo.fecha <= c.fin) ref = state.saldo;
-    const fila = c.dias.find((d) => d.fecha === (ref ? ref.fecha : hoy));
+    const base = ref ? ref.fecha : hoy;
+    const fila = c.dias.find((d) => d.fecha === base);
+    // Gastos de ese día que aún no se habían hecho (al apuntar el saldo, o ahora si no hay saldo)
+    const delDia = c.movs.filter((m) => m.tipo === 'Gasto' && m.fecha === base);
+    const sinHacer = ref ? (Array.isArray(ref.ya) ? delDia.filter((m) => !ref.ya.includes(claveMov(m))) : []) : delDia.filter((m) => !contado(m, hoy));
+    const teoAhora = r2(fila.teo + sinHacer.reduce((s, m) => s + m.importe, 0));
     let real = null;
     if (ref) {
-      let s = ref.valor;
+      let s = r2(ref.valor - sinHacer.reduce((t, m) => t + costeReal(m), 0));
       real = [];
       for (const d of c.dias) {
         if (d.fecha < ref.fecha) continue;
@@ -765,9 +830,8 @@
         real.push({ fecha: d.fecha, v: s });
       }
     }
-    const base = ref ? ref.fecha : hoy;
-    const pendientes = c.movs.filter((m) => m.tipo === 'Gasto' && m.fecha > base);
-    return { hoy, c, ref, fila, real, pendientes, base };
+    const pendientes = c.movs.filter((m) => m.tipo === 'Gasto' && !contado(m, hoy));
+    return { hoy, c, ref, fila, teoAhora, real, pendientes, base };
   };
 
   const pintarAlerta = (box, tipo, partes) => {
@@ -789,10 +853,10 @@
     } else if (st) {
       const gastosDe = (f) => cache.movs.filter((m) => m.fecha === f && m.tipo === 'Gasto');
       const lista = (arr) => arr.map((m) => m.concepto + ' ' + eur.format(m.importe)).join(', ');
-      const hoyG = gastosDe(st.hoy);
+      const hoyG = gastosDe(st.hoy).filter((m) => !contado(m, st.hoy));
       const manana = masDias(st.hoy, 1);
-      const mananaG = gastosDe(manana);
-      if (hoyG.length) add('warn', [['b', 'Hoy se cobra: '], lista(hoyG), '.']);
+      const mananaG = gastosDe(manana).filter((m) => !m.hecho);
+      if (hoyG.length) add('warn', [['b', 'Hoy se cobra: '], lista(hoyG), '. Tácha', hoyG.length === 1 ? 'lo' : 'los', ' abajo en cuanto ', hoyG.length === 1 ? 'lo pagues.' : 'los pagues.']);
       if (mananaG.length) add('warn', [['b', 'Mañana: '], lista(mananaG), '.']);
       const semana = cache.movs.filter((m) => m.tipo === 'Gasto' && m.fecha > manana && m.fecha <= masDias(st.hoy, 7));
       if (semana.length) add('info', [['b', 'Próximos 7 días: '], semana.length + (semana.length === 1 ? ' cobro' : ' cobros') + ' por ' + eur.format(semana.reduce((s, m) => s + m.importe, 0)) + '.']);
@@ -803,11 +867,16 @@
       }
       if (st.real) {
         const finR = st.real[st.real.length - 1].v;
-        const dif = r2(st.ref.valor - st.fila.teo);
+        const dif = r2(st.ref.valor - st.teoAhora);
         if (finR < 0) add('bad', [['b', 'Atención: '], 'con tu saldo acabarías el ciclo en ' + signo(finR) + '.']);
         else if (dif < 0) add('warn', ['Vas ', ['b', eur.format(-dif) + ' por debajo'], ' de lo previsto para ' + (st.ref.fecha === st.hoy ? 'hoy' : fCorta(st.ref.fecha)) + '.']);
         else add('ok', ['Vas ', ['b', dif === 0 ? 'justo según el plan' : eur.format(dif) + ' por encima'], dif === 0 ? '.' : ' de lo previsto. Acabarías el ciclo con ' + eur.format(finR) + '.']);
         if (st.ref.fecha !== st.hoy) add('info', ['Tu saldo es del ' + fLarga(st.ref.fecha) + '. ', ['b', 'Actualízalo'], ' para afinar la previsión.']);
+        const conReal = st.c.movs.filter((m) => m.hecho && m.real !== null && m.real !== undefined && m.real !== m.importe);
+        if (conReal.length) {
+          const ahorro = r2(conReal.reduce((s, m) => s + m.importe - m.real, 0));
+          if (ahorro) add(ahorro > 0 ? 'ok' : 'warn', ['Lo que has tachado este ciclo te ha costado ', ['b', eur.format(Math.abs(ahorro)) + (ahorro > 0 ? ' menos' : ' más')], ' de lo previsto.']);
+        }
       } else {
         add('info', ['Escribe ', ['b', 'cuánto tienes hoy'], ' para ver tu línea real y cómo acabarás el ciclo.']);
         const finT = st.c.dias[st.c.dias.length - 1].teo;
@@ -847,7 +916,7 @@
     const finTodo = cache.ciclos[iFin].fin;
     // Punto de partida: tu saldo real si lo has escrito en este ciclo; si no, el teórico de hoy
     const inicio = st.ref ? st.ref.fecha : hoy;
-    let con = st.ref ? st.ref.valor : st.fila.teo;
+    let con = st.ref ? st.real[0].v : st.fila.teo;
     let sin = con;
     const dias = new Map();
     for (const c of cache.ciclos) for (const x of c.dias) dias.set(x.fecha, x);
@@ -902,8 +971,8 @@
     $('btn-saldo').textContent = state.saldo && state.saldo.fecha === hoyISO() ? 'Cambiar el de hoy' : '¿Cuánto tienes hoy?';
     simular();
     if (!st) return;
-    const dif = st.ref ? r2(st.ref.valor - st.fila.teo) : null;
-    $('t-teo').textContent = eur.format(st.fila.teo);
+    const dif = st.ref ? r2(st.ref.valor - st.teoAhora) : null;
+    $('t-teo').textContent = eur.format(st.teoAhora);
     const tdif = $('t-dif');
     tdif.textContent = dif === null ? '—' : signo(dif);
     tdif.className = 'big' + (dif > 0 ? ' pos' : dif < 0 ? ' neg' : '');
@@ -920,14 +989,81 @@
     const ul = $('lista-ciclo');
     ul.replaceChildren();
     if (!st.c.movs.length) ul.append(el('li', 'empty', 'Todavía no hay cobros en este ciclo.'));
-    for (const m of st.c.movs) {
-      const li = el('li', m.fecha < st.hoy ? 'past' : m.fecha === st.hoy ? 'today' : '');
-      const main = el('div', 'main');
-      main.append(el('div', 'name', m.concepto), el('div', 'meta', fLarga(m.fecha)));
-      li.append(main, el('span', 'amt' + (m.tipo === 'Ingreso' ? ' in' : ''), (m.tipo === 'Ingreso' ? '+' : '−') + eur.format(m.importe)));
-      ul.append(li);
-    }
+    for (const m of st.c.movs) ul.append(filaMov(m, st.hoy));
   };
+
+  // Una línea de cobro, con su círculo para tachar (solo gastos)
+  const filaMov = (m, hoy) => {
+    const hecho = contado(m, hoy) && (m.tipo === 'Gasto' || m.fecha < hoy);
+    const li = el('li', hecho ? 'past' : m.fecha === hoy ? 'today' : '');
+    if (m.tipo === 'Gasto') {
+      const b = el('button', 'chk' + (m.hecho ? ' on' : hecho ? ' auto' : ''), hecho ? '✓' : '');
+      b.type = 'button';
+      b.setAttribute('aria-label', m.hecho ? 'Quitar tachado de ' + m.concepto : hecho ? m.concepto + ' ya cuenta como pagado' : 'Tachar ' + m.concepto);
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (m.hecho) { delete state.hechos[claveMov(m)]; guardar(); render(); }
+        else if (!hecho) { state.hechos[claveMov(m)] = { el: hoyISO(), importe: null }; guardar(); render(); }
+        else abrirTachar(m);
+      });
+      li.append(b);
+      li.classList.add('tocable');
+      li.addEventListener('click', () => abrirTachar(m));
+    }
+    const main = el('div', 'main');
+    let meta = fLarga(m.fecha);
+    if (m.prevista !== m.fecha) meta += ' · adelantado (era el ' + fCorta(m.prevista) + ')';
+    else if (m.hecho) meta += ' · tachado';
+    else if (m.tipo === 'Gasto' && m.fecha === hoy && !hecho) meta += ' · se tacha solo a las 22:00';
+    main.append(el('div', 'name', m.concepto), el('div', 'meta', meta));
+    const amt = el('span', 'amt' + (m.tipo === 'Ingreso' ? ' in' : ''), (m.tipo === 'Ingreso' ? '+' : '−') + eur.format(m.tipo === 'Gasto' ? costeReal(m) : m.importe));
+    if (m.tipo === 'Gasto' && costeReal(m) !== m.importe) amt.append(el('span', 'prev', 'previsto ' + eur.format(m.importe)));
+    li.append(main, amt);
+    return li;
+  };
+
+  // Ventana para tachar un gasto y apuntar lo que costó
+  let tacharMov = null;
+  const abrirTachar = (m) => {
+    tacharMov = m;
+    const hoy = hoyISO();
+    const auto = !m.hecho && contado(m, hoy);
+    $('h-titulo').textContent = m.concepto;
+    $('h-nota').textContent = 'Previsto: ' + eur.format(m.importe) + ' el ' + fLarga(m.prevista) + '.' +
+      (m.hecho ? ' Lo tachaste el ' + fLarga(state.hechos[claveMov(m)].el) + '.' :
+        auto ? ' Ya cuenta como pagado.' :
+        m.prevista > hoy ? ' Si lo tachas hoy, se descuenta ya, aunque su día sea más adelante.' : ' Al tacharlo se descuenta ya del saldo teórico.');
+    $('h-importe').value = String(m.real !== null && m.real !== undefined ? m.real : m.importe).replace('.', ',');
+    $('h-err').textContent = '';
+    $('h-quitar').hidden = !m.hecho;
+    $('h-quitar').textContent = 'Quitar tachado';
+    $('h-guardar').textContent = m.hecho || auto ? 'Guardar' : 'Tachar';
+    $('tachar-modal').hidden = false;
+  };
+  const cerrarTachar = () => { $('tachar-modal').hidden = true; tacharMov = null; };
+  $('h-guardar').addEventListener('click', () => {
+    const m = tacharMov;
+    if (!m) return;
+    const v = leerEuros($('h-importe').value);
+    if (v !== null && (Number.isNaN(v) || v < 0)) { $('h-err').textContent = 'Escribe una cantidad, por ejemplo 45,20'; return; }
+    const k = claveMov(m);
+    const antes = state.hechos[k];
+    state.hechos[k] = { el: antes ? antes.el : hoyISO(), importe: v === null || v === m.importe ? null : v };
+    guardar();
+    cerrarTachar();
+    render();
+  });
+  $('h-quitar').addEventListener('click', () => {
+    if (!tacharMov) return;
+    delete state.hechos[claveMov(tacharMov)];
+    guardar();
+    cerrarTachar();
+    render();
+  });
+  $('h-cancelar').addEventListener('click', cerrarTachar);
+  $('tachar-modal').addEventListener('click', (e) => { if (e.target.id === 'tachar-modal') cerrarTachar(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('tachar-modal').hidden) cerrarTachar(); });
+  $('h-importe').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('h-guardar').click(); } });
 
   const svgEl = (tag, attrs) => {
     const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -1229,6 +1365,7 @@
   $('f-borrar').addEventListener('click', () => {
     if (!borrarArmado) { borrarArmado = true; $('f-borrar').textContent = '¿Seguro? Pulsa otra vez'; return; }
     state.gastos = state.gastos.filter((g) => g.id !== editId);
+    limpiarHechos();
     guardar();
     cerrarForm();
     render();
@@ -1236,7 +1373,7 @@
 
   // Copia de seguridad
   const msg = (t) => { $('backup-msg').textContent = t; };
-  const exportar = () => JSON.stringify({ app: 'Mi Ciclo', version: 1, exportado: new Date().toISOString(), gastos: state.gastos.map(({ id, ...r }) => r), saldo: state.saldo }, null, 1);
+  const exportar = () => JSON.stringify({ app: 'Mi Ciclo', version: 1, exportado: new Date().toISOString(), gastos: state.gastos, saldo: state.saldo, hechos: state.hechos }, null, 1);
   let dl = null;
   try { if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then((d) => { dl = d; }).catch(() => {}); } catch (e) { /* fuera de Claude */ }
   $('btn-descargar').addEventListener('click', async () => {
@@ -1292,7 +1429,7 @@
     if (!b.dataset.armado) { b.dataset.armado = '1'; b.textContent = '¿Borrar todo? Pulsa otra vez'; return; }
     delete b.dataset.armado;
     b.textContent = 'Borrar todo';
-    state = { gastos: [], saldo: null };
+    state = { gastos: [], saldo: null, hechos: {} };
     guardar();
     render();
     msg('Datos borrados.');
@@ -1424,13 +1561,7 @@
       ul.replaceChildren();
       const movs = c.movs.filter((m) => m.fecha === calSel);
       if (!movs.length) ul.append(el('li', 'empty', 'Sin cobros previstos.'));
-      for (const m of movs) {
-        const li = el('li');
-        const main = el('div', 'main');
-        main.append(el('div', 'name', m.concepto));
-        li.append(main, el('span', 'amt' + (m.tipo === 'Ingreso' ? ' in' : ''), (m.tipo === 'Ingreso' ? '+' : '−') + eur.format(m.importe)));
-        ul.append(li);
-      }
+      for (const m of movs) ul.append(filaMov(m, hoy));
     }
   };
   const moverCal = (n) => { calOffset = n === 0 ? 0 : calOffset + n; calSel = null; pintarCalendario(); };
@@ -1464,7 +1595,13 @@
     const v = leerEuros($('saldo').value);
     if (v === null || Number.isNaN(v)) { $('s-err').textContent = 'Escribe una cantidad, por ejemplo 1.250,40'; return; }
     const f = $('saldo-fecha').value || hoyISO();
-    state.saldo = { valor: v, fecha: f > hoyISO() ? hoyISO() : f };
+    const hoy = hoyISO();
+    const fecha = f > hoy ? hoy : f;
+    state.saldo = { valor: v, fecha };
+    if (fecha === hoy) {
+      calcular();
+      state.saldo.ya = cache.movs.filter((m) => m.tipo === 'Gasto' && m.fecha === hoy && contado(m, hoy)).map(claveMov);
+    }
     guardar();
     cerrarSaldo();
     pintarCiclo();
@@ -1587,6 +1724,14 @@
   calcular();
   mostrar(location.hash.slice(1) || 'ciclo');
   render();
+  const programarCambioDeHora = () => {
+    const ahora = new Date();
+    const t = new Date(ahora);
+    if (ahora.getHours() < HORA_CIERRE) t.setHours(HORA_CIERRE, 0, 5, 0);
+    else { t.setDate(t.getDate() + 1); t.setHours(0, 0, 5, 0); }
+    setTimeout(() => { render(); programarCambioDeHora(); }, Math.max(1000, t - ahora));
+  };
+  programarCambioDeHora();
 
 
   // ---------- Avisos en el móvil (notificaciones) ----------
@@ -1757,7 +1902,7 @@
   const salir = () => {
     if (usuario) { lsDel(keyUsuario()); lsDel(keyPendiente()); }
     usuario = null;
-    state = { gastos: [], saldo: null };
+    state = { gastos: [], saldo: null, hechos: {} };
     mem = null;
     render();
     $('l-pass').value = '';
