@@ -818,7 +818,10 @@
     const fila = c.dias.find((d) => d.fecha === base);
     // Gastos de ese día que aún no se habían hecho (al apuntar el saldo, o ahora si no hay saldo)
     const delDia = c.movs.filter((m) => m.tipo === 'Gasto' && m.fecha === base);
-    const sinHacer = ref ? (Array.isArray(ref.ya) ? delDia.filter((m) => !ref.ya.includes(claveMov(m))) : []) : delDia.filter((m) => !contado(m, hoy));
+    // Hoy: lo que aún no has tachado (y no son las 22:00). Otro día: lo que no estaba hecho al apuntar el saldo.
+    const sinHacer = ref && ref.fecha !== hoy ? (Array.isArray(ref.ya) ? delDia.filter((m) => !ref.ya.includes(claveMov(m))) : []) : delDia.filter((m) => !contado(m, hoy));
+    // Gastos tachados hoy después de apuntar el saldo: el banco puede no reflejarlos todavía
+    const tachadosDespues = ref && ref.fecha === hoy ? delDia.filter((m) => m.hecho && !(Array.isArray(ref.ya) && ref.ya.includes(claveMov(m)))) : [];
     const teoAhora = r2(fila.teo + sinHacer.reduce((s, m) => s + m.importe, 0));
     let real = null;
     if (ref) {
@@ -831,7 +834,7 @@
       }
     }
     const pendientes = c.movs.filter((m) => m.tipo === 'Gasto' && !contado(m, hoy));
-    return { hoy, c, ref, fila, teoAhora, real, pendientes, base };
+    return { hoy, c, ref, fila, teoAhora, real, pendientes, base, tachadosDespues };
   };
 
   const pintarAlerta = (box, tipo, partes) => {
@@ -872,6 +875,7 @@
         else if (dif < 0) add('warn', ['Vas ', ['b', eur.format(-dif) + ' por debajo'], ' de lo previsto para ' + (st.ref.fecha === st.hoy ? 'hoy' : fCorta(st.ref.fecha)) + '.']);
         else add('ok', ['Vas ', ['b', dif === 0 ? 'justo según el plan' : eur.format(dif) + ' por encima'], dif === 0 ? '.' : ' de lo previsto. Acabarías el ciclo con ' + eur.format(finR) + '.']);
         if (st.ref.fecha !== st.hoy) add('info', ['Tu saldo es del ' + fLarga(st.ref.fecha) + '. ', ['b', 'Actualízalo'], ' para afinar la previsión.']);
+        else if (st.tachadosDespues.length) add('info', ['Has tachado ', ['b', st.tachadosDespues.map((m) => m.concepto).join(', ')], ' después de apuntar tu saldo. Si tu banco ya lo ha cobrado, ', ['b', 'vuelve a apuntar cuánto tienes'], ' para que la diferencia sea exacta.']);
         const conReal = st.c.movs.filter((m) => m.hecho && m.real !== null && m.real !== undefined && m.real !== m.importe);
         if (conReal.length) {
           const ahorro = r2(conReal.reduce((s, m) => s + m.importe - m.real, 0));
